@@ -6,7 +6,7 @@ from tqdm import tqdm
 import os
 from lmfit.models import Model
 from lmfit.model import save_modelresult, load_modelresult
-from tifffile import imwrite, imread
+from tifffile import imwrite, imread, TiffFile
 
 def MuellerRetarder(delta, theta):
     """
@@ -267,6 +267,258 @@ def lu_chipman_svd(M, eps=1e-12):
     return D, depol, lin_ret, circ_ret, orientation
 
 
+def differential_decomposition(M: np.ndarray):
+    """
+    M : (N, 4, 4) (oder (:, 4, 4)) Mueller-Matrizen.
+
+    Rueckgabe (jeweils Shape (N,)):
+      Elementare Eigenschaften (Lm):
+        LB, LBp        lineare Doppelbrechung 0/90 deg bzw. +-45 deg   [rad]
+      Abgeleitet:
+        retardance     lineare Retardierung delta = hypot(LB, LBp) = sqrt(LB^2 + LBp^2)    [rad], >= 0
+        orientation    Orientierung der schnellen Achse theta = 0.5*atan2(LBp, LB),
+    """
+    M = np.asarray(M, dtype=float)
+    if M.shape[-2:] != (4, 4):
+        raise ValueError(f"Erwarte (0, 4, 4), erhalten {M.shape}")
+
+    Mn = M / M[:, 0:1, 0:1]                       # Transmission herausnormieren
+    L = batched_logm(Mn)
+    G = np.eye(4) * np.array([1,-1,-1,-1])
+    Lm = 0.5 * (L - G @ np.swapaxes(L, -1, -2) @ G)
+    LB = Lm[:, 2, 3]
+    LBp = Lm[:, 3, 1]
+
+    return np.hypot(LB, LBp), 0.5 * np.arctan2(LBp, LB)
+
+
+
+def createArchitecture(name):
+	Architektur = ["calibration/Lcrs/LCR1", "calibration/Lcrs/LCR2", "calibration/Lcrs/LCR3", "calibration/Lcrs/LCR4",
+				"calibration/EV/Probe1", "calibration/EV/Probe2", "calibration/EV/Probe3", "calibration/EV/Probe4",  
+				"Measurements/"
+				]
+	for ordner in Architektur:
+		os.makedirs(f"./auswertung/{name}/{ordner}", exist_ok=True)
+	return None
+
+
+class Datensatz:
+	__rawData = []
+	__DataNames = []
+	__greenIntensity = []
+	__Volts = []
+	__numberOfFiles = 0
+	__Architektur = ["calibration/Lcrs/LCR1", "calibration/Lcrs/LCR2", "calibration/Lcrs/LCR3", "calibration/Lcrs/LCR4",
+					"calibration/EV/Probe1", "calibration/EV/Probe2", "calibration/EV/Probe3", "calibration/EV/Probe4",  
+					"Measurements/"
+					]
+	__RunName = "test"
+	
+	def get_Volts(self):
+		return self.__Volts
+	def get_GreenIntensities(self):
+		return self.__greenIntensity
+	def get_rawData(self):
+		return self.__rawData
+	def get_DataNames(self):
+		return self.__DataNames
+	def get_NumFiles(self):
+		return self.__numberOfFiles
+	def get_RunName(self):
+			return self.__RunName
+
+	def getFilesOfType(self, pathStr:str, Type:str=".csv"):
+		DateienOfType = [
+			datei for datei in os.listdir(f"./auswertung/{self.__RunName}/mueller/{pathStr}")
+			if datei.lower().endswith(".csv")
+		]
+		return DateienOfType
+	
+	def __init__(self, RunName:str = None, numerOfRetarders:int = 4, Type:str = None):
+		self.__rawData = []
+		self.__DataNames = []
+		self.__greenIntensity = []
+		self.__Volts = []
+		self.__numberOfFiles = 0
+		self.__RunName = "test"
+		if RunName != None:
+			self.__RunName = RunName
+			for index in range(numerOfRetarders):
+				temp = self.getFilesOfType(self.__Architektur[index], Type)
+				if len(temp) == 1:
+					path = f"./auswertung/{self.__RunName}/mueller/{self.__Architektur[index]}/{temp[0]}"
+				else:
+					print(f"There are {len(temp)} csv Files within directory ./auswertung/{self.__RunName}/mueller/{self.__Architektur[index]}, please only supply a singular file for nonabiguity")
+				self.__numberOfFiles += 1
+				temp = np.loadtxt(path, delimiter=",", dtype=str)
+				self.__rawData.append(np.array(temp[1:, :], dtype=float))
+				self.__DataNames.append(np.array(temp[0, :]))
+				self.__greenIntensity.append(self.__rawData[-1][:,6])
+				self.__Volts.append(self.__rawData[-1][:,1])
+		return print(index, " files have beein loaded")
+
+	def addFile(self, path:str):
+		temp = np.loadtxt(path, delimiter=",", dtype=str)
+		self.__numberOfFiles += 1
+		self.__rawData.append(np.array(temp[1:, :], dtype=float))
+		self.__DataNames.append(np.array(temp[0, :]))
+		self.__greenIntensity.append(self.__rawData[-1][:,6])
+		self.__Volts.append(self.__rawData[-1][:,1])
+		return
+
+	def createArchitecture(self, name = None):
+		if name != None:
+			self.__RunName = name
+		for ordner in self.__Architektur:
+			os.makedirs(f"./auswertung/{self.__RunName}/mueller/{ordner}", exist_ok=True)
+		return None
+
+	def fitLCR(self, numberOfRetarder = 4, y_err = 1, xLabel = "Volts [V]", yLabel = "Intensity"):
+		def intens(x, Intensity=3000, a=0.6, b=10.4, c=1.0, d=6.3, e=0.28):
+			return 1/4 * (Intensity-Intensity*np.cos(a + b /(1+(x/c)**d)**e)) #e*x
+
+		# a   0.59509836	
+		# b	10.6031789	
+		# c	0.95045233	
+		# d	6.35931250	
+		# e	0.28353384	
+		mod = Model(intens)
+		pars = mod.make_params()
+		pars["a"].min = 0.00001
+		pars["b"].min = 8
+		pars["c"].min = 0.5
+		pars["d"].min = 4
+		pars["e"].min = 0.00001
+		pars["a"].max = 1
+		pars["b"].max = 12
+		pars["c"].max = 2
+		pars["d"].max = 10
+		pars["e"].max = 1
+
+		for Index in range(numberOfRetarder):
+			result = mod.fit(self.__greenIntensity[Index], pars, x=self.__Volts[Index])
+			dynamic_resolution_array = np.arange(min(self.__Volts[Index]),max(self.__Volts[Index]), 0.001*abs(max(self.__Volts[Index])-min(self.__Volts[Index])))
+			fig = plt.figure(figsize=(9,6), dpi=80)
+			plt.plot(dynamic_resolution_array, result.eval(x = dynamic_resolution_array), 'r-', label = r'Fit: reduced $\chi^2$ =  ' + f"{result.result.redchi:.3}")
+			plt.errorbar(
+				y = self.__greenIntensity[Index], 
+				x = self.__Volts[Index], 
+				yerr = y_err,
+				fmt = 'o', markersize = 3.5, alpha = 1, mfc = 'black', c = 'skyblue', zorder = 0, label = r'Werte'
+				) #xerr = x_err, yerr = y_err, 
+			plt.legend(loc='best')
+	
+			plt.ylabel(yLabel, fontsize=20)
+			plt.xlabel(xLabel, fontsize=20)
+	
+			plt.legend(fontsize=12)
+			plt.xticks(fontsize=16)
+			plt.yticks(fontsize=16)
+			plt.tight_layout()
+			fig.savefig(f"./auswertung/{self.__RunName}/mueller/{self.__Architektur[Index]}/LCR{Index}_Fit.pdf")
+			# plt.show()
+			save_modelresult(result, f"./auswertung/{self.__RunName}/mueller/{self.__Architektur[Index]}/LCR{Index}_FitResult.sav")
+
+	
+	def getVoltageMap(self, Retardences:np.ndarray ,NumberOfRetarders:int = 4):
+		# def ret(x, a=1.1, b=8.4, c=1.28, d=4.3, e=0.45):
+		# 	return a + b /(1+(x/c)**d)**e
+		def retInv(x, a=0.6, b=10, c=1, d=6.4, e=0.3):
+			return c * np.power((np.power(b/(x-a), 1/e)-1), 1/d)
+		Voltage_lst = []
+		for Index in range(NumberOfRetarders):
+			result = load_modelresult(f"./auswertung/{self.__RunName}/mueller/{self.__Architektur[Index]}/LCR{Index}_FitResult.sav")
+			Keys = [key for key in result.params]
+			Voltages = retInv(Retardences, result.params[Keys[1]].value, result.params[Keys[2]].value, result.params[Keys[3]].value, result.params[Keys[4]].value, result.params[Keys[5]].value)
+			Voltage_lst.append(Voltages)
+			with open(f"./auswertung/{self.__RunName}/mueller/{self.__Architektur[Index]}/LCR{Index}_VoltageList.npy", 'wb') as f:
+				np.save(f, Voltages)
+			#imwrite(f"./auswertung/{self.__RunName}/mueller/{self.__Architektur[Index]}/LCR{Index}_VoltageList.tif", Voltages)
+		print(Voltage_lst)
+		return Voltage_lst
+
+	def loadForEcmCal(self, numerOfRetarders:int = 4, Type:str = None, offset = 4):
+		self.__rawData = []
+		self.__DataNames = []
+		self.__greenIntensity = []
+		self.__Volts = []
+
+		for index in range(numerOfRetarders):
+			temp = self.getFilesOfType(self.__Architektur[index + offset], Type)
+			if len(temp) == 1:
+				path = f"./auswertung/{self.__RunName}/mueller/{self.__Architektur[index + offset]}/{temp[0]}"
+			else:
+				print(f"There are {len(temp)} csv Files within directory ./auswertung/{self.__RunName}/mueller/{self.__Architektur[index + offset]}, please only supply a singular file for nonabiguity")
+			temp = np.loadtxt(path, delimiter=",", dtype=str)
+			self.__rawData.append(np.array(temp[1:, :], dtype=float))
+			self.__DataNames.append(np.array(temp[0, :]))
+			self.__greenIntensity.append(self.__rawData[-1][:,6])
+			self.__Volts.append(self.__rawData[-1][:,1])
+		return print(index , " files have beein loaded")
+	
+	def ecm_calibrate(self, M=None):
+		"""
+		B : (K, n, m)  gemessene Matrizen B_k = A M_k W   (k=0 muss 'leer' sein)
+		M : (K, 4, 4)  bekannte Mueller-Matrizen der Proben (M[0] = Identität)
+		Rückgabe: A (n,4), W (4,m), eps_ECM, Singulärwerte
+		"""
+		if np.all(M == None):
+			M = np.array([np.eye(4), MuellerLinearPolarizer(0), MuellerLinearPolarizer(45), MuellerRetarder(90,0)])
+		self.loadForEcmCal()
+		B = np.array(self.__greenIntensity).reshape(-1,6,6)
+		
+
+		K, n, m = B.shape
+		B0PInv = pinv_rank4(B[0])                      # ~ W^+ A^+ -> inverse von (A W)
+		# C_k = B0PInv @ B_k  = W^+ A^+ A M_k W = W^+ M_k W
+		# -> W C_k = M_k W  <->  M_k W - W C_k = 0 
+		# Das Kroneker-Produkt ⊗ wird verwendet, um die Gleichung in eine lineare Form zu bringen, die für alle k gleichzeitig gelöst werden kann
+		# Siehe dazu das Markdown Bild unten
+		# pro k Vektorisierung: vec(M W - W C) = vec(M W I_m- I_4 W C)
+		# = (M ⊗ I_m - I_4 ⊗ CB0^T) vec(W) -> W hat die shape (4,m) -> vec(W) hat die Länge 4*m
+		# H W = 0
+		H = []
+		for k in range(K):
+			Ck = B0PInv @ B[k]
+			H.append(np.kron(M[k], np.eye(m)) - np.kron(np.eye(4), Ck.T))
+		H = np.vstack(H)
+		# Gesucht ist H_k vec(X) = 0, mit rauschen ist dies jedoch nun ein minimierungsproblem
+		# least squares kann auch über SVD gelöst werden, da die Lösung der kleinste Singulärwert ist
+		# Kleinster Singulärwert <-> Eigenvektor von K = H^T H zum kleinsten Eigenwert
+		# Die SVD von H = U S V^T -> K = V S U^T U S V^T = V S^2 V^T | V, U orthogonal, S diagonal
+		# kleinster eintrag von S^2 ist der kleinste Eigenwert von K, der zugehörige Eigenvektor ist die letzte Spalte von V / Zeile von V^T
+		# also reicht es nur die SVD von H zu berechnen und den letzten Eintrag von V^T zu nehmen
+		U, s, Vt = np.linalg.svd(H, full_matrices=False)
+		# kleinster singulärwert ist der letze diagonaleintrag von s, der zugehörige Eigenvektor ist die letzte Zeile von Vt
+		W = Vt[-1].reshape(4, m)
+
+		# Die Skalierung ist hier egal, da aus W -> aW folgt, A -> A/a => B = A/a M aW = A M W
+		W = W / W[0].mean()
+
+		# J(A) (- Abweichung vom Messwert) minimieren über alle Proben: B_k ≈ A (M_k W)
+		# J(A)  = sum_k || B_k - A (M_k W) ||_F^2 Soll minimiert werden
+		#       = sum_k ((B_k - A (M_k W))^T (B_k - A (M_k W)))   
+		#   ... = const. + tr(sum_k A (M_k W) (M_k W)^T A^T) - 2 tr(A sum_k B_k (M_k W)^T)   
+		#   ... = const. + tr(      A          C1      A^T) - 2 tr(A        C2         )  
+		# Ableitung nach A: A C1 A^T    
+		# 2 A C1 - 2 C2^T != 0
+		# A C1 = C2^T <=> A = C2^T C1^-1 
+		C1 = sum((M[k] @ W) @ (M[k] @ W).T for k in range(K))
+		C2 = sum(B[k] @ (M[k] @ W).T for k in range(K))
+		A = C2 @ np.linalg.inv(C1)
+
+		# eps_ecm = s[-1] / s[-2]                     # verhältnis der kleinsten Singulärwerte, sollte sehr klein sein, s[-1] -> 0
+		with open(f'./auswertung/{self.__RunName}/mueller/CalibratedAW.npy', 'wb') as f:
+			np.save(f, A)
+			np.save(f, W)
+		# with open(f'test.npy', 'rb') as f:
+		# 	A = np.load(f)
+		# 	W = np.load(f)
+		return A, W # , eps_ecm, s
+
+
+
 # def batched_logm(M: np.ndarray, eps: float = 1e-8) -> np.ndarray:
 #     """Matrixlogarithmus fuer (:, 4, 4) ueber Eigenzerlegung (vektorisiert)."""
 #     lam, V = np.linalg.eig(M)
@@ -379,253 +631,19 @@ def differentialDecompositionFull(M: np.ndarray, m00_min: float = 1e-12):
     return (np.hypot(LB, LBp), 0.5 * np.arctan2(LBp, LB),
             np.hypot(LD, LDp), 0.5 * np.arctan2(LDp, LD))
 
-def differential_decomposition(M: np.ndarray):
-    """
-    M : (N, 4, 4) (oder (:, 4, 4)) Mueller-Matrizen.
+def getFilesOfType(pathStr:str, Type:str=".csv"):
+    DateienOfType = [
+        datei for datei in os.listdir(pathStr)
+        if datei.lower().endswith(Type)
+    ]
+    return DateienOfType
 
-    Rueckgabe (jeweils Shape (N,)):
-      Elementare Eigenschaften (Lm):
-        LB, LBp        lineare Doppelbrechung 0/90 deg bzw. +-45 deg   [rad]
-      Abgeleitet:
-        retardance     lineare Retardierung delta = hypot(LB, LBp) = sqrt(LB^2 + LBp^2)    [rad], >= 0
-        orientation    Orientierung der schnellen Achse theta = 0.5*atan2(LBp, LB),
-    """
-    M = np.asarray(M, dtype=float)
-    if M.shape[-2:] != (4, 4):
-        raise ValueError(f"Erwarte (0, 4, 4), erhalten {M.shape}")
-
-    Mn = M / M[:, 0:1, 0:1]                       # Transmission herausnormieren
-    L = batched_logm(Mn)
-    G = np.eye(4) * np.array([1,-1,-1,-1])
-    Lm = 0.5 * (L - G @ np.swapaxes(L, -1, -2) @ G)
-    LB = Lm[:, 2, 3]
-    LBp = Lm[:, 3, 1]
-
-    return np.hypot(LB, LBp), 0.5 * np.arctan2(LBp, LB)
-
-
-def createArchitecture(name):
-	Architektur = ["calibration/Lcrs/LCR1", "calibration/Lcrs/LCR2", "calibration/Lcrs/LCR3", "calibration/Lcrs/LCR4",
-				"calibration/EV/Probe1", "calibration/EV/Probe2", "calibration/EV/Probe3", "calibration/EV/Probe4",  
-				"Measurements/"
-				]
-	for ordner in Architektur:
-		os.makedirs(f"./daten/{name}/{ordner}", exist_ok=True)
-	return None
-
-
-class Datensatz:
-	__rawData = []
-	__DataNames = []
-	__greenIntensity = []
-	__Volts = []
-	__numberOfFiles = 0
-	__Architektur = ["calibration/Lcrs/LCR1", "calibration/Lcrs/LCR2", "calibration/Lcrs/LCR3", "calibration/Lcrs/LCR4",
-					"calibration/EV/Probe1", "calibration/EV/Probe2", "calibration/EV/Probe3", "calibration/EV/Probe4",  
-					"Measurements/"
-					]
-	__RunName = "test"
-	
-	def get_Volts(self):
-		return self.__Volts
-	def get_GreenIntensities(self):
-		return self.__greenIntensity
-	def get_rawData(self):
-		return self.__rawData
-	def get_DataNames(self):
-		return self.__DataNames
-	def get_NumFiles(self):
-		return self.__numberOfFiles
-	def get_RunName(self):
-			return self.__RunName
-
-	def getFilesOfType(self, pathStr:str, Type:str=".csv"):
-		DateienOfType = [
-			datei for datei in os.listdir(f"./daten/{self.__RunName}/{pathStr}")
-			if datei.lower().endswith(Type)
-		]
-		return DateienOfType
-	
-	def __init__(self, RunName:str = None, numerOfRetarders:int = 4, Type:str = None):
-		self.__rawData = []
-		self.__DataNames = []
-		self.__greenIntensity = []
-		self.__Volts = []
-		self.__numberOfFiles = 0
-		self.__RunName = "test"
-		if RunName != None:
-			self.__RunName = RunName
-			for index in range(numerOfRetarders):
-				temp = self.getFilesOfType(self.__Architektur[index], Type)
-				if len(temp) == 1:
-					path = f"./daten/{self.__RunName}/{self.__Architektur[index]}/{temp[0]}"
-				else:
-					print(f"There are {len(temp)} csv Files within directory ./daten/{self.__RunName}/{self.__Architektur[index]}, please only supply a singular file for nonabiguity")
-				self.__numberOfFiles += 1
-				temp = np.loadtxt(path, delimiter=",", dtype=str)
-				self.__rawData.append(np.array(temp[1:, :], dtype=float))
-				self.__DataNames.append(np.array(temp[0, :]))
-				self.__greenIntensity.append(self.__rawData[-1][:,6])
-				self.__Volts.append(self.__rawData[-1][:,1])
-		return print(index, " files have beein loaded")
-
-	def addFile(self, path:str):
-		temp = np.loadtxt(path, delimiter=",", dtype=str)
-		self.__numberOfFiles += 1
-		self.__rawData.append(np.array(temp[1:, :], dtype=float))
-		self.__DataNames.append(np.array(temp[0, :]))
-		self.__greenIntensity.append(self.__rawData[-1][:,6])
-		self.__Volts.append(self.__rawData[-1][:,1])
-		return
-
-	def createArchitecture(self, name = None):
-		if name != None:
-			self.__RunName = name
-		for ordner in self.__Architektur:
-			os.makedirs(f"./daten/{self.__RunName}/{ordner}", exist_ok=True)
-		return None
-
-	def fitLCR(self, numberOfRetarder = 4, y_err = 1, xLabel = "Volts [V]", yLabel = "Intensity"):
-		def intens(x, Intensity=3000, a=0.6, b=10.4, c=1.0, d=6.3, e=0.28):
-			return 1/4 * (Intensity-Intensity*np.cos(a + b /(1+(x/c)**d)**e)) #e*x
-
-		# a   0.59509836	
-		# b	10.6031789	
-		# c	0.95045233	
-		# d	6.35931250	
-		# e	0.28353384	
-		mod = Model(intens)
-		pars = mod.make_params()
-		pars["a"].min = 0.00001
-		pars["b"].min = 8
-		pars["c"].min = 0.5
-		pars["d"].min = 4
-		pars["e"].min = 0.00001
-		pars["a"].max = 1
-		pars["b"].max = 12
-		pars["c"].max = 2
-		pars["d"].max = 10
-		pars["e"].max = 1
-
-		for Index in range(numberOfRetarder):
-			result = mod.fit(self.__greenIntensity[Index], pars, x=self.__Volts[Index])
-			dynamic_resolution_array = np.arange(min(self.__Volts[Index]),max(self.__Volts[Index]), 0.001*abs(max(self.__Volts[Index])-min(self.__Volts[Index])))
-			fig = plt.figure(figsize=(9,6), dpi=80)
-			plt.plot(dynamic_resolution_array, result.eval(x = dynamic_resolution_array), 'r-', label = r'Fit: reduced $\chi^2$ =  ' + f"{result.result.redchi:.3}")
-			plt.errorbar(
-				y = self.__greenIntensity[Index], 
-				x = self.__Volts[Index], 
-				yerr = y_err,
-				fmt = 'o', markersize = 3.5, alpha = 1, mfc = 'black', c = 'skyblue', zorder = 0, label = r'Werte'
-				) #xerr = x_err, yerr = y_err, 
-			plt.legend(loc='best')
-	
-			plt.ylabel(yLabel, fontsize=20)
-			plt.xlabel(xLabel, fontsize=20)
-	
-			plt.legend(fontsize=12)
-			plt.xticks(fontsize=16)
-			plt.yticks(fontsize=16)
-			plt.tight_layout()
-			fig.savefig(f"./daten/{self.__RunName}/{self.__Architektur[Index]}/LCR{Index}_Fit.pdf")
-			# plt.show()
-			save_modelresult(result, f"./daten/{self.__RunName}/{self.__Architektur[Index]}/LCR{Index}_FitResult.sav")
-
-	
-	def getVoltageMap(self, Retardences:np.ndarray ,NumberOfRetarders:int = 4):
-		# def ret(x, a=1.1, b=8.4, c=1.28, d=4.3, e=0.45):
-		# 	return a + b /(1+(x/c)**d)**e
-		def retInv(x, a=0.6, b=10, c=1, d=6.4, e=0.3):
-			return c * np.power((np.power(b/(x-a), 1/e)-1), 1/d)
-		Voltage_lst = []
-		for Index in range(NumberOfRetarders):
-			result = load_modelresult(f"./daten/{self.__RunName}/{self.__Architektur[Index]}/LCR{Index}_FitResult.sav")
-			Keys = [key for key in result.params]
-			Voltages = retInv(Retardences, result.params[Keys[1]].value, result.params[Keys[2]].value, result.params[Keys[3]].value, result.params[Keys[4]].value, result.params[Keys[5]].value)
-			Voltage_lst.append(Voltages)
-			with open(f"./daten/{self.__RunName}/{self.__Architektur[Index]}/LCR{Index}_VoltageList.npy", 'wb') as f:
-				np.save(f, Voltages)
-			#imwrite(f"./daten/{self.__RunName}/{self.__Architektur[Index]}/LCR{Index}_VoltageList.tif", Voltages)
-		print(Voltage_lst)
-		return Voltage_lst
-
-	def loadForEcmCal(self, numerOfRetarders:int = 4, Type:str = None, offset = 4):
-		self.__rawData = []
-		self.__DataNames = []
-		self.__greenIntensity = []
-		self.__Volts = []
-
-		for index in range(numerOfRetarders):
-			temp = self.getFilesOfType(self.__Architektur[index + offset], Type)
-			if len(temp) == 1:
-				path = f"./daten/{self.__RunName}/{self.__Architektur[index + offset]}/{temp[0]}"
-			else:
-				print(f"There are {len(temp)} csv Files within directory ./daten/{self.__RunName}/{self.__Architektur[index + offset]}, please only supply a singular file for nonabiguity")
-			temp = np.loadtxt(path, delimiter=",", dtype=str)
-			self.__rawData.append(np.array(temp[1:, :], dtype=float))
-			self.__DataNames.append(np.array(temp[0, :]))
-			self.__greenIntensity.append(self.__rawData[-1][:,6])
-			self.__Volts.append(self.__rawData[-1][:,1])
-		return print(index , " files have beein loaded")
-	
-	def ecm_calibrate(self, M=None):
-		"""
-		B : (K, n, m)  gemessene Matrizen B_k = A M_k W   (k=0 muss 'leer' sein)
-		M : (K, 4, 4)  bekannte Mueller-Matrizen der Proben (M[0] = Identität)
-		Rückgabe: A (n,4), W (4,m), eps_ECM, Singulärwerte
-		"""
-		if np.all(M == None):
-			M = np.array([np.eye(4), MuellerLinearPolarizer(0), MuellerLinearPolarizer(45), MuellerRetarder(90,0)])
-		self.loadForEcmCal()
-		B = np.array(self.__greenIntensity).reshape(-1,6,6)
-		
-
-		K, n, m = B.shape
-		B0PInv = pinv_rank4(B[0])                      # ~ W^+ A^+ -> inverse von (A W)
-		# C_k = B0PInv @ B_k  = W^+ A^+ A M_k W = W^+ M_k W
-		# -> W C_k = M_k W  <->  M_k W - W C_k = 0 
-		# Das Kroneker-Produkt ⊗ wird verwendet, um die Gleichung in eine lineare Form zu bringen, die für alle k gleichzeitig gelöst werden kann
-		# Siehe dazu das Markdown Bild unten
-		# pro k Vektorisierung: vec(M W - W C) = vec(M W I_m- I_4 W C)
-		# = (M ⊗ I_m - I_4 ⊗ CB0^T) vec(W) -> W hat die shape (4,m) -> vec(W) hat die Länge 4*m
-		# H W = 0
-		H = []
-		for k in range(K):
-			Ck = B0PInv @ B[k]
-			H.append(np.kron(M[k], np.eye(m)) - np.kron(np.eye(4), Ck.T))
-		H = np.vstack(H)
-		# Gesucht ist H_k vec(X) = 0, mit rauschen ist dies jedoch nun ein minimierungsproblem
-		# least squares kann auch über SVD gelöst werden, da die Lösung der kleinste Singulärwert ist
-		# Kleinster Singulärwert <-> Eigenvektor von K = H^T H zum kleinsten Eigenwert
-		# Die SVD von H = U S V^T -> K = V S U^T U S V^T = V S^2 V^T | V, U orthogonal, S diagonal
-		# kleinster eintrag von S^2 ist der kleinste Eigenwert von K, der zugehörige Eigenvektor ist die letzte Spalte von V / Zeile von V^T
-		# also reicht es nur die SVD von H zu berechnen und den letzten Eintrag von V^T zu nehmen
-		U, s, Vt = np.linalg.svd(H, full_matrices=False)
-		# kleinster singulärwert ist der letze diagonaleintrag von s, der zugehörige Eigenvektor ist die letzte Zeile von Vt
-		W = Vt[-1].reshape(4, m)
-
-		# Die Skalierung ist hier egal, da aus W -> aW folgt, A -> A/a => B = A/a M aW = A M W
-		W = W / W[0].mean()
-
-		# J(A) (- Abweichung vom Messwert) minimieren über alle Proben: B_k ≈ A (M_k W)
-		# J(A)  = sum_k || B_k - A (M_k W) ||_F^2 Soll minimiert werden
-		#       = sum_k ((B_k - A (M_k W))^T (B_k - A (M_k W)))   
-		#   ... = const. + tr(sum_k A (M_k W) (M_k W)^T A^T) - 2 tr(A sum_k B_k (M_k W)^T)   
-		#   ... = const. + tr(      A          C1      A^T) - 2 tr(A        C2         )  
-		# Ableitung nach A: A C1 A^T    
-		# 2 A C1 - 2 C2^T != 0
-		# A C1 = C2^T <=> A = C2^T C1^-1 
-		C1 = sum((M[k] @ W) @ (M[k] @ W).T for k in range(K))
-		C2 = sum(B[k] @ (M[k] @ W).T for k in range(K))
-		A = C2 @ np.linalg.inv(C1)
-
-		# eps_ecm = s[-1] / s[-2]                     # verhältnis der kleinsten Singulärwerte, sollte sehr klein sein, s[-1] -> 0
-		with open(f'./daten/{self.__RunName}/CalibratedAW.npy', 'wb') as f:
-			np.save(f, A)
-			np.save(f, W)
-		# with open(f'test.npy', 'rb') as f:
-		# 	A = np.load(f)
-		# 	W = np.load(f)
-		return A, W # , eps_ecm, s
-
-	
+def load_tile(tile_path):
+    tiffExample = getFilesOfType(f"{tile_path}", ".tiff")
+    with TiffFile(f"{tile_path}/{tiffExample[0]}") as tif:
+        m, n = np.array(tif.pages[0].asarray()).shape
+    tileArray = np.zeros((m, n, len(tiffExample)))
+    for i, file in enumerate(getFilesOfType(f"{tile_path}", ".tiff")):
+        with TiffFile(f"{tile_path}/{file}") as tif:
+            tileArray[:,:,i] = np.array(tif.pages[0].asarray())
+    return tileArray

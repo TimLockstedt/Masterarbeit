@@ -1,3 +1,4 @@
 Literatur/*.pdf
 .venv/
 *.tiff
+*.txt

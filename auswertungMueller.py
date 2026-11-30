@@ -5,31 +5,55 @@ import argparse
 from pathlib import Path
 
 
-def getFilesOfType(pathStr:str, Type:str=".csv"):
-    DateienOfType = [
-        datei for datei in os.listdir(pathStr)
-        if datei.lower().endswith(Type)
-    ]
-    return DateienOfType
+# def getFilesOfType(pathStr:str, Type:str=".csv"):
+#     DateienOfType = [
+#         datei for datei in os.listdir(pathStr)
+#         if datei.lower().endswith(Type)
+#     ]
+#     return DateienOfType
 
-def load_tile(tile_path):
-    tiffExample = getFilesOfType(f"{tile_path}", ".tiff")
-    with TiffFile(f"{tile_path}/{tiffExample[0]}") as tif:
-        m, n = np.array(tif.pages[0].asarray()).shape
-    tileArray = np.zeros((m, n, 36))
-    for i, file in enumerate(getFilesOfType(f"{tile_path}", ".tiff")):
-        with TiffFile(f"{tile_path}/{file}") as tif:
-            tileArray[:,:,i] = np.array(tif.pages[0].asarray())
-    return tileArray
+# def load_tile(tile_path):
+#     tiffExample = getFilesOfType(f"{tile_path}", ".tiff")
+#     with TiffFile(f"{tile_path}/{tiffExample[0]}") as tif:
+#         m, n = np.array(tif.pages[0].asarray()).shape
+#     tileArray = np.zeros((m, n, 36))
+#     for i, file in enumerate(getFilesOfType(f"{tile_path}", ".tiff")):
+#         with TiffFile(f"{tile_path}/{file}") as tif:
+#             tileArray[:,:,i] = np.array(tif.pages[0].asarray())
+#     return tileArray
+
+def getMask(path):
+    temp = load_tile(f"{path}")
+    temp = np.array(temp, dtype=np.float32)
+    m, n, o = temp.shape # l,m,n,o = temp.shape
+    # evens = np.empty((m, int(n/2), o), dtype=temp.dtype)
+    # evens[0::2,:] = temp[0::2, 0::2,:]   # gerade Zeilen: Spalten 0, 2, 4, ...
+    # evens[1::2,:] = temp[1::2, 1::2,:]   # ungerade Zeilen: Spalten 1, 3, 5, ...
+    odds = np.empty((m, int(n/2), o), dtype=temp.dtype)
+    odds[0::2,:] = temp[0::2, 1::2,:]  # 01 03 05 ...
+    odds[1::2,:] = temp[1::2, 0::2,:]  # 10 12 14 ...
+    mask_ = np.zeros_like(odds, dtype=bool)
+    for i in range(o):
+        sorted_arr = np.sort(odds[:,:,i].ravel())
+        threshold_index = int((sorted_arr.shape[0]*0.6))
+        mask_[:,:,i] = odds[:,:,i] >= sorted_arr[threshold_index]*1.2
+    # Wenn 50% der Masken den Pixel maskiert haben, wird er akzeptiert
+    maskRes_ = np.array(np.sum(mask_, axis=2) > mask_.shape[-1]/2, dtype=np.bool)
+    return maskRes_
 
 ROOT = Path(__file__).resolve()
 
 parser = argparse.ArgumentParser()
-parser.add_argument("-i", "--measurement-inputs", type=Path, required=True, help="path to the measurement inputs")
+parser.add_argument("-m", "--measurement-inputs", type=Path, required=True, help="path to the measurement inputs")
 parser.add_argument("-s", "--session-name", type=Path, required=True, help="path to the session")
 parser.add_argument("--scraps", type=int, nargs='?', default=False, help="create scrap images")
-parser.add_argument("--calibrated", type=bool, nargs='?', default=False, help="if calibration Matrix A and W already exist set to True")
+parser.add_argument("-etc","--expTimeCal", type=int, nargs='?', default=10, help="Exposuretime of Calibration measurements")
+parser.add_argument("-etm","--expTimeMeasurement", type=int, nargs='?', default=10, help="Exposuretime of measurements")
+parser.add_argument("-c", "--calibrated", type=bool, nargs='?', default=False, help="if calibration Matrix A and W already exist set to True")
 args = parser.parse_args()
+
+exposureTimeCalibration = args.expTimeCal
+exposureTimeMeasurement = args.expTimeMeasurement
 
 directory = f"auswertung/{args.session_name}/mueller/raw"
 full_path = f"./{directory}/{args.measurement_inputs}"
@@ -50,7 +74,10 @@ if args.scraps != False:
 
 # Calibrationsskript
 calibrationPath = f"./auswertung/{args.session_name}/mueller/calibration/EV/"
+maskpath = f"./auswertung/{args.session_name}/mueller/calibration/deadPixel"
 if not args.calibrated:
+    maskPixel = getMask(maskpath)
+    print(np.sum(maskPixel))
     calibrationDirs = [p for p in Path(calibrationPath).iterdir() if p.is_dir()]
     calibrationData = np.zeros((4,36))
     print(f"Calibrations ordner Reihenfolge: {calibrationDirs}")
@@ -63,10 +90,13 @@ if not args.calibrated:
         odds = np.empty((m, int(n/2), o), dtype=temp.dtype)
         odds[0::2,:] = temp[0::2, 1::2,:]  # 01 03 05 ...
         odds[1::2,:] = temp[1::2, 0::2,:]  # 10 12 14 ...
-        odds[odds > 256] = 256 # MUSS ANGEPASST WERDEN FÜR SINNVOLLE MAXIMALWERTE !!!
-        calibrationData[i, :] = np.mean(odds.reshape(-1, 36), axis=0)
-    calibrationData = calibrationData.reshape(4, 6, 6)  
-        
+        # odds[odds > 256] = 256 # MUSS ANGEPASST WERDEN FÜR SINNVOLLE MAXIMALWERTE !!!
+        # for j in range(36):
+        #     odds[maskPixel, j] = np.nan
+        odds[maskPixel, :] = np.nan
+        # means = np.array([np.ma.array(odds[:,:,i], mask=maskPixel).mean() for i in range(36)])
+        calibrationData[i, :] = np.nanmean(odds.reshape(-1, 36), axis=0, dtype=np.float32)# means # np.mean(odds.reshape(-1, 36), axis=0)
+    calibrationData = calibrationData.reshape(4, 6, 6)*exposureTimeMeasurement/exposureTimeCalibration
     Proben = np.array([np.eye(4), MuellerLinearPolarizer(0), MuellerLinearPolarizer(45), MuellerRetarder(90,0)])
     A, W, eps, s = ecm_calibrate(calibrationData, Proben)
     np.savetxt(f"{calibrationPath}/calibrationMatrixA.txt", A)
