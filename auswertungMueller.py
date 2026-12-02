@@ -22,8 +22,18 @@ from pathlib import Path
 #             tileArray[:,:,i] = np.array(tif.pages[0].asarray())
 #     return tileArray
 
+def load_tileMask(tile_path):
+	tiffExample = getFilesOfType(f"{tile_path}", ".tiff")
+	with TiffFile(f"{tile_path}/{tiffExample[0]}") as tif:
+		m, n = np.array(tif.pages[0].asarray()).shape
+	tileArray = np.zeros((m, n, len(tiffExample)))
+	for i, file in enumerate(getFilesOfType(f"{tile_path}", ".tiff")):
+		with TiffFile(f"{tile_path}/{file}") as tif:
+			tileArray[:,:,i] = np.array(tif.pages[0].asarray())
+	return tileArray
+
 def getMask(path):
-    temp = load_tile(f"{path}")
+    temp = load_tileMask(f"{path}")
     temp = np.array(temp, dtype=np.float32)
     m, n, o = temp.shape # l,m,n,o = temp.shape
     # evens = np.empty((m, int(n/2), o), dtype=temp.dtype)
@@ -82,6 +92,7 @@ if not args.calibrated:
     calibrationData = np.zeros((4,36))
     print(f"Calibrations ordner Reihenfolge: {calibrationDirs}")
     for i in range(4):
+        print(i)
         temp = np.array(load_tile(f"{calibrationDirs[i]}"), dtype=np.float32)
         m, n, o = temp.shape # l,m,n,o = temp.shape
         # evens = np.empty((m, int(n/2), o), dtype=temp.dtype)

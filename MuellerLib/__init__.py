@@ -296,10 +296,10 @@ def differential_decomposition(M: np.ndarray):
 def createArchitecture(name):
 	Architektur = ["calibration/Lcrs/LCR1", "calibration/Lcrs/LCR2", "calibration/Lcrs/LCR3", "calibration/Lcrs/LCR4",
 				"calibration/EV/Probe1", "calibration/EV/Probe2", "calibration/EV/Probe3", "calibration/EV/Probe4",  
-				"Measurements/"
+				"raw/"
 				]
 	for ordner in Architektur:
-		os.makedirs(f"./auswertung/{name}/{ordner}", exist_ok=True)
+		os.makedirs(f"./auswertung/{name}/mueller/{ordner}", exist_ok=True)
 	return None
 
 
@@ -311,7 +311,7 @@ class Datensatz:
 	__numberOfFiles = 0
 	__Architektur = ["calibration/Lcrs/LCR1", "calibration/Lcrs/LCR2", "calibration/Lcrs/LCR3", "calibration/Lcrs/LCR4",
 					"calibration/EV/Probe1", "calibration/EV/Probe2", "calibration/EV/Probe3", "calibration/EV/Probe4",  
-					"Measurements/"
+					"raw/"
 					]
 	__RunName = "test"
 	
@@ -639,11 +639,12 @@ def getFilesOfType(pathStr:str, Type:str=".csv"):
     return DateienOfType
 
 def load_tile(tile_path):
-    tiffExample = getFilesOfType(f"{tile_path}", ".tiff")
-    with TiffFile(f"{tile_path}/{tiffExample[0]}") as tif:
-        m, n = np.array(tif.pages[0].asarray()).shape
-    tileArray = np.zeros((m, n, len(tiffExample)))
-    for i, file in enumerate(getFilesOfType(f"{tile_path}", ".tiff")):
-        with TiffFile(f"{tile_path}/{file}") as tif:
-            tileArray[:,:,i] = np.array(tif.pages[0].asarray())
-    return tileArray
+	tiffExample = getFilesOfType(f"{tile_path}", ".tiff")
+	tiffExample = sorted(tiffExample, key=lambda x: int(x.split(".")[0]))
+	with TiffFile(f"{tile_path}/{tiffExample[0]}") as tif:
+		m, n = np.array(tif.pages[0].asarray()).shape
+	tileArray = np.zeros((m, n, len(tiffExample)))
+	for i, file in enumerate(getFilesOfType(f"{tile_path}", ".tiff")):
+		with TiffFile(f"{tile_path}/{file}") as tif:
+			tileArray[:,:,i] = np.array(tif.pages[0].asarray())
+	return tileArray
