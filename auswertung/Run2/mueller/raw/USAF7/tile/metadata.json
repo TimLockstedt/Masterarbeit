@@ -1,0 +1,317 @@
+{
+  "started": "2026-12-01T18:10:19.124305+01:00",
+  "finished": "2026-12-01T18:11:03.729230+01:00",
+  "status": "completed",
+  "images": 36,
+  "measurement": {
+    "path": "/mnt/data-ssd/TimLockstedt/sp-controller/scripts/measurements/mueller.toml",
+    "name": "mueller",
+    "toml": "# PLI: a ring illumination; per tile one image for each LCVR voltage state.\nsetup = \"../../config/sp01\"\noutput = \"../../results\"\n\n[devices.camera]\nexposure_ms = 1000\ngain = 20 \n# gain  time \n# 6     5012\n# 12    2512\n# 20    1000\n# 24    631\n[devices.panel]\n[devices.lcvr1]\n[devices.lcvr2]\n[devices.lcvr3]\n[devices.lcvr4]\n\n# [devices.stage_z]          # recorded; add position_mm = ... to move it at start\n# [devices.stage_x]        # not installed yet\n# [devices.stage_y]\n\n\n[measurement]\n# center_px = [132, 132]  # default: config/sp01/calibration/camera_center.toml\nouter_radius_px = 15\ninner_radius_px = 0\ncolor_rgb = [0, 255, 0]\n \n# one row per image: retardences that are supposed to be arscieved to generate the wanted states in radiants\nretarder_states_v = [\n  [2, 1, 0.5, 0.5, 0.5, 0.5], \n  [2, 2, 0.5, 1.5, 2, 1]]\n\n\n# [measurement.grid]\n# start_mm = [40, 110]\n# count = [3, 2]\n# tile_size_mm = 2.0\n# Or draw the region on the overview image (needs [devices.overview_camera],\n# stage_x/stage_y and calibration/overview_to_stage.toml):\n# [measurement.grid]\n# roi = \"overview\"\n# tile_size_mm = 2.0\n# overlap_mm = 0.2\n# camera = \"overview_camera\"   # or \"webcam\"\n",
+    "setup": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01",
+    "output": "/mnt/data-ssd/TimLockstedt/sp-controller/results",
+    "calibration": {
+      "camera_focus": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/calibration/camera_focus.toml",
+        "toml": "# focus calibration, 2026-11-05T15:01:25+01:00 (run 2026-11-05T15-01-25_focus, by scripts/calibrate/focus.py, now camera_focus.py)\n# green = 'sites', blur 5 px, 30 images, ROI whole frame, exposure 50 ms, gain 0\n# reference only: stage_z is not moved there automatically (manual focus)\nz_mm = 5.4465\nsharpness = 52.36\n"
+      },
+      "panel_camera_center": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/calibration/panel_camera_center.toml",
+        "toml": "# camera centre on the panel, 2026-11-05T13:55:04+01:00 (run 2026-11-05T13-55-04_camera_center, by scripts/calibrate/camera_center.py, now panel_camera_center.py)\n# radii 15, 13, ..., 1, 0 px, probe 32 px, green pixels, gain 12 dB, 135 evaluations\ncenter_px = [131, 131]\n"
+      }
+    }
+  },
+  "parameters": {
+    "outer_radius_px": 15,
+    "inner_radius_px": 0,
+    "color_rgb": [
+      0,
+      255,
+      0
+    ],
+    "retarder_states_v": [
+      [
+        2,
+        1,
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      [
+        2,
+        2,
+        0.5,
+        1.5,
+        2,
+        1
+      ]
+    ]
+  },
+  "script": {
+    "path": "/mnt/data-ssd/TimLockstedt/sp-controller/scripts/measurements/mueller.py",
+    "argv": [
+      "scripts/measurements/mueller.py",
+      "-o",
+      "USAF7"
+    ],
+    "source": "\nimport argparse\nfrom pathlib import Path\nfrom tqdm import tqdm\nfrom spec import Run, Setup, patterns\nfrom spec.grid import move_to, tiles_from\nfrom spec.run import show_finished\nfrom MuellerLib import *\n\n# LinPol 0\u00b0\n# lcvr 1 - 45\u00b0\n# lcvr 2 - 0\u00b0\n# lcvr 3 - 0\u00b0\n# lcvr 4 - 45\u00b0\n# LinPol 0\u00b0\n\n#CalibratoinsProben: np.eye(4), MuellerLinearPolarizer(0), MuellerLinearPolarizer(45), MuellerRetarder(90,0)\n\n\nparser = argparse.ArgumentParser(description=\"PLI: ring illumination\")\nparser.add_argument(\"toml\", nargs=\"?\", default=Path(__file__).with_suffix(\".toml\"), type=Path)\nparser.add_argument(\"-o\", \"--output\", type=Path, required=True, help=\"output folder name, it will always be within results\")\nparser.add_argument(\"-t\", \"--finished-s\", type=float, default=5, help=\"green panel when finished (0: off)\")\n# parser.add_argument(\"-r\", \"--runName\", type=str, default=\"Run1\", help=\"Run name, it will always be within daten\")\n\nargs = parser.parse_args()\n\nLCVRS = [\"lcvr1\", \"lcvr2\", \"lcvr3\", \"lcvr4\"]\n\nsetup = Setup.from_toml(args.toml)\np = setup.measurement\ncenter = (129, 131)# p.get(\"center_px\") or setup.calibration[\"camera_center\"][\"center_px\"]\nstates = np.array(p[\"retarder_states_v\"])*np.pi\n\n# my.hidrive.com/share/m--ba6iypm  # 6lsz7q6cgh\ncreateArchitecture(\"Run3\")\n# Kurven Fitten\nCalibration_Data = Datensatz(\"Run3\")\nCalibration_Data.fitLCR()\n# Spannungen f\u00fcr gewollte retardierungen berechnen und abspeichern\nVoltMap = np.array(Calibration_Data.getVoltageMap(states))\nLCR1Volts = VoltMap[0,0,:]\nLCR2Volts = VoltMap[1,1,:]\nLCR3Volts = VoltMap[2,0,:]\nLCR4Volts = VoltMap[3,1,:]\n\nwith setup:\n    with Run(setup) as run:\n        print(f\"output: {run.path}\")\n        ring = patterns.ring(\n            setup.panel.shape,\n            center,\n            p[\"outer_radius_px\"],\n            p.get(\"inner_radius_px\", 0),\n            color=p[\"color_rgb\"],\n        )\n        [led] = run.led_patterns(\n            \"pli\", ring, f\"ring r={p.get('inner_radius_px', 0)}..{p['outer_radius_px']} px at {list(center)}\"\n        )\n        setup.panel.set(pattern=ring)\n        # for tile in tiles_from(p, setup, run):\n        #     move_to(setup, tile)\n        for i, (volt1, volt2) in tqdm(enumerate(zip(LCR1Volts, LCR2Volts))):\n            for j, (volt3, volt4) in enumerate(zip(LCR3Volts, LCR4Volts)):\n                setup[LCVRS[0]].set(voltage_v=volt1)\n                setup[LCVRS[1]].set(voltage_v=volt2)\n                setup[LCVRS[2]].set(voltage_v=volt3)\n                setup[LCVRS[3]].set(voltage_v=volt4)\n                image = run.capture(setup.camera, f\"{args.output}/{i*6+j}.tiff\", state=i, led_pattern=led)\n                # print(f\"{tile.name} state {i} {voltages} V: mean {image.mean():.1f}\")\n    show_finished(setup.panel, args.finished_s)\n \n\n\n\n\n\n",
+    "git": {
+      "commit": "66a71186d8821a67444bdda8633556a66309a358",
+      "branch": "TimMasterarbeit",
+      "dirty": true
+    }
+  },
+  "versions": {
+    "python": "3.14.4 (main, Aug 20 2026, 10:41:58) [GCC 15.2.0]",
+    "spec": 1.0,
+    "numpy": "2.5.4",
+    "tifffile": "2026.10.15",
+    "pypylon": "26.9",
+    "zaber-motion": "10.2.0",
+    "KLCserial": "0.27",
+    "rspanel": "0.8.0",
+    "opencv-python-headless": "4.14.0.94"
+  },
+  "devices": {
+    "camera": {
+      "driver": "basler_camera",
+      "config": {
+        "limits": {
+          "exposure_ms": [
+            0.02,
+            10000
+          ],
+          "gain": [
+            0,
+            24
+          ]
+        },
+        "defaults": {
+          "exposure_ms": 1000,
+          "gain": 20
+        },
+        "serial_number": "23446701",
+        "pixel_format": "BayerRG12",
+        "width": 3584,
+        "height": 3584,
+        "offset_x": null,
+        "offset_y": null,
+        "pfs": null,
+        "timeout_s": 10.0
+      },
+      "state": {
+        "exposure_ms": 1000.0,
+        "gain": 20.0
+      },
+      "info": {
+        "vendor": "Basler",
+        "model": "acA5472-17uc",
+        "serial_number": "23446701",
+        "device_version": "N/A",
+        "pixel_format": "BayerRG12",
+        "width": 3584,
+        "height": 3584,
+        "offset_x": 956,
+        "offset_y": 44,
+        "center_x": true,
+        "center_y": true,
+        "exposure_range_ms": [
+          0.016,
+          10000.0
+        ],
+        "gain_range": [
+          -0.0,
+          27.045771199653988
+        ],
+        "firmware_version": "107772-08;U;acA5472_17uc;V1.4-7;1"
+      },
+      "source": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/camera.toml",
+        "toml": "# Basler acA5472-17uc (main camera)\ndriver = \"basler_camera\"\nserial_number = \"23446701\"\npixel_format = \"BayerRG12\"\nwidth = 3584\nheight = 3584\ntimeout_s = 10\n\n[limits]\nexposure_ms = [0.02, 10000]\ngain = [0, 24]\n\n[defaults]\nexposure_ms = 50\ngain = 0\n",
+        "config_overrides": {},
+        "default_overrides": {
+          "exposure_ms": 1000,
+          "gain": 20
+        }
+      }
+    },
+    "panel": {
+      "driver": "rspanel_display",
+      "config": {
+        "limits": {},
+        "defaults": {},
+        "host": "192.168.50.1",
+        "port": 9234,
+        "width": 256,
+        "height": 256,
+        "x_offset": 0,
+        "y_offset": 0,
+        "timeout_s": 5.0,
+        "load_timeout_s": 60.0,
+        "settle_ms": 50.0
+      },
+      "state": {
+        "pattern": {
+          "sha1": "aef9802fcf76c67d695bc77322bae5400d3bbe82",
+          "shape": [
+            256,
+            256,
+            3
+          ],
+          "dtype": "uint8"
+        }
+      },
+      "info": {
+        "commit_sha": "unknown",
+        "provisioned_base_sha256": "unknown",
+        "config_hash": "e178d7fdf423aeb93813b2b15ebb4b9451ba757df6935c6a0a9cae31628cfefe",
+        "width": 256,
+        "height": 256
+      },
+      "source": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/panel.toml",
+        "toml": "# rspanel LED display (illumination)\ndriver = \"rspanel_display\"\nhost = \"192.168.50.1\"\nport = 9234\nwidth = 256\nheight = 256\nx_offset = 0\ny_offset = 0\ntimeout_s = 5\nload_timeout_s = 60\nsettle_ms = 50   # after the display reports READY\n",
+        "config_overrides": {},
+        "default_overrides": {}
+      }
+    },
+    "lcvr1": {
+      "driver": "thorlabs_klc_lcvr",
+      "config": {
+        "limits": {
+          "voltage_v": [
+            0,
+            10
+          ]
+        },
+        "defaults": {
+          "voltage_v": 0
+        },
+        "serial_number": "39334399",
+        "timeout_s": 2.0,
+        "settle_ms": 50.0,
+        "readback_tolerance_v": 0.002
+      },
+      "state": {
+        "voltage_v": 0.0
+      },
+      "info": {
+        "serial_number": "39334399",
+        "port": "/dev/serial/by-id/usb-Thorlabs_Kinesis_LC_Controller_39334399-if00-port0"
+      },
+      "source": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/lcvr1.toml",
+        "toml": "# Thorlabs KLC101 + LCVR 1\ndriver = \"thorlabs_klc_lcvr\"\nserial_number = \"39334399\"\ntimeout_s = 2\nsettle_ms = 50   # liquid-crystal response time\n\n[limits]\nvoltage_v = [0, 10]\n\n[defaults]\nvoltage_v = 0\n",
+        "config_overrides": {},
+        "default_overrides": {}
+      }
+    },
+    "lcvr2": {
+      "driver": "thorlabs_klc_lcvr",
+      "config": {
+        "limits": {
+          "voltage_v": [
+            0,
+            10
+          ]
+        },
+        "defaults": {
+          "voltage_v": 0
+        },
+        "serial_number": "39344899",
+        "timeout_s": 2.0,
+        "settle_ms": 50.0,
+        "readback_tolerance_v": 0.002
+      },
+      "state": {
+        "voltage_v": 0.0
+      },
+      "info": {
+        "serial_number": "39344899",
+        "port": "/dev/serial/by-id/usb-Thorlabs_Kinesis_LC_Controller_39344899-if00-port0"
+      },
+      "source": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/lcvr2.toml",
+        "toml": "# Thorlabs KLC101 + LCVR 2\ndriver = \"thorlabs_klc_lcvr\"\nserial_number = \"39344899\"\ntimeout_s = 2\nsettle_ms = 50   # liquid-crystal response time\n\n[limits]\nvoltage_v = [0, 10]\n\n[defaults]\nvoltage_v = 0\n",
+        "config_overrides": {},
+        "default_overrides": {}
+      }
+    },
+    "lcvr3": {
+      "driver": "thorlabs_klc_lcvr",
+      "config": {
+        "limits": {
+          "voltage_v": [
+            0,
+            10
+          ]
+        },
+        "defaults": {
+          "voltage_v": 0
+        },
+        "serial_number": "39378827",
+        "timeout_s": 2.0,
+        "settle_ms": 50.0,
+        "readback_tolerance_v": 0.002
+      },
+      "state": {
+        "voltage_v": 0.0
+      },
+      "info": {
+        "serial_number": "39378827",
+        "port": "/dev/serial/by-id/usb-Thorlabs_Kinesis_LC_Controller_39378827-if00-port0"
+      },
+      "source": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/lcvr3.toml",
+        "toml": "# Thorlabs KLC101 + LCVR 3\ndriver = \"thorlabs_klc_lcvr\"\nserial_number = \"39378827\"\ntimeout_s = 2\nsettle_ms = 50   # liquid-crystal response time\n\n[limits]\nvoltage_v = [0, 10]\n\n[defaults]\nvoltage_v = 0\n",
+        "config_overrides": {},
+        "default_overrides": {}
+      }
+    },
+    "lcvr4": {
+      "driver": "thorlabs_klc_lcvr",
+      "config": {
+        "limits": {
+          "voltage_v": [
+            0,
+            10
+          ]
+        },
+        "defaults": {
+          "voltage_v": 0
+        },
+        "serial_number": "39378829",
+        "timeout_s": 2.0,
+        "settle_ms": 50.0,
+        "readback_tolerance_v": 0.002
+      },
+      "state": {
+        "voltage_v": 0.0
+      },
+      "info": {
+        "serial_number": "39378829",
+        "port": "/dev/serial/by-id/usb-Thorlabs_Kinesis_LC_Controller_39378829-if00-port0"
+      },
+      "source": {
+        "path": "/mnt/data-ssd/TimLockstedt/sp-controller/config/sp01/lcvr4.toml",
+        "toml": "# Thorlabs KLC101 + LCVR 4\ndriver = \"thorlabs_klc_lcvr\"\nserial_number = \"39378829\"\ntimeout_s = 2\nsettle_ms = 50   # liquid-crystal response time\n\n[limits]\nvoltage_v = [0, 10]\n\n[defaults]\nvoltage_v = 0\n",
+        "config_overrides": {},
+        "default_overrides": {}
+      }
+    }
+  },
+  "led_patterns": {
+    "pli": {
+      "folder": "led_pattern/pli",
+      "files": [
+        "000.png"
+      ],
+      "shape": [
+        256,
+        256,
+        3
+      ],
+      "description": "ring r=0..15 px at [129, 131]"
+    }
+  }
+}
