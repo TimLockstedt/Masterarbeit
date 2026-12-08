@@ -8,8 +8,10 @@ import argparse
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-n","--numSamples", type=int, nargs='?', default=1000, help="set number of samples to be compared")
-args = parser.parse_args()
+parser.add_argument("-s","--sessionname", type=str, help="set session name")
 
+args = parser.parse_args()
+sessionName = args.sessionname
 
 def getFilesOfType(pathStr:str, Type:str=".csv"):
     DateienOfType = [
@@ -76,8 +78,8 @@ def ecm_calibrate_N(B, M, rank=4):
     eps = s[:, -1] / s[:, -2]
     return A, W, eps, s
 
-calibration_path = "./auswertung/Run1/mueller/calibration/EV"
-raw_path = "./auswertung/Run1/mueller/raw/USAV1/path"
+calibration_path = f"./auswertung/{sessionName}/mueller/calibration/EV"
+raw_path = f"./auswertung/{sessionName}/mueller/raw/USAV1/path"
 Calibration_data = []
 for i in range(4):
 	Calibration_data.append(load_tile(f"{calibration_path}/Probe{i+1}"))
@@ -151,7 +153,7 @@ plt.title("Vergleich der Matrixinhalte A Gerade Inhalte")
 plt.grid(axis="y", linestyle="--", alpha=0.5)
 
 plt.tight_layout()
-plt.savefig(f"./auswertung/Run1/mueller/calibration/EV/{numberOfSamples}_A_even.pdf")
+plt.savefig(f"./auswertung/{sessionName}/mueller/calibration/EV/{numberOfSamples}_A_even.pdf")
 plt.clf()
 
 güte = np.empty((6, 24))
@@ -199,7 +201,7 @@ plt.title("Vergleich der Matrixinhalte W Gerade Inhalte")
 plt.grid(axis="y", linestyle="--", alpha=0.5)
 
 plt.tight_layout()
-plt.savefig(f"./auswertung/Run1/mueller/calibration/EV/{numberOfSamples}_W_even.pdf")
+plt.savefig(f"./auswertung/{sessionName}/mueller/calibration/EV/{numberOfSamples}_W_even.pdf")
 plt.clf()
 güte[1,:] = std/np.abs(mean)
 
@@ -258,7 +260,7 @@ plt.title("Vergleich der Matrixinhalte A Ungerade Inhalte")
 plt.grid(axis="y", linestyle="--", alpha=0.5)
 
 plt.tight_layout()
-plt.savefig(f"./auswertung/Run1/mueller/calibration/EV/{numberOfSamples}_A_odd.pdf")
+plt.savefig(f"./auswertung/{sessionName}/mueller/calibration/EV/{numberOfSamples}_A_odd.pdf")
 plt.clf()
 güte[2,:] = std/np.abs(mean)
 
@@ -304,7 +306,7 @@ plt.title("Vergleich der Matrixinhalte W Ungerade Inhalte")
 plt.grid(axis="y", linestyle="--", alpha=0.5)
 
 plt.tight_layout()
-plt.savefig(f"./auswertung/Run1/mueller/calibration/EV/{numberOfSamples}_W_odd.pdf")
+plt.savefig(f"./auswertung/{sessionName}/mueller/calibration/EV/{numberOfSamples}_W_odd.pdf")
 plt.clf()
 güte[3,:] = std/np.abs(mean)
 
@@ -362,7 +364,7 @@ plt.title("Vergleich der Matrixinhalte A alle Inhalte")
 plt.grid(axis="y", linestyle="--", alpha=0.5)
 
 plt.tight_layout()
-plt.savefig(f"./auswertung/Run1/mueller/calibration/EV/{numberOfSamples}_A_all.pdf")
+plt.savefig(f"./auswertung/{sessionName}/mueller/calibration/EV/{numberOfSamples}_A_all.pdf")
 plt.clf()
 güte[4,:] = std/np.abs(mean)
 
@@ -407,7 +409,7 @@ plt.title("Vergleich der Matrixinhalte W alle Inhalte")
 plt.grid(axis="y", linestyle="--", alpha=0.5)
 
 plt.tight_layout()
-plt.savefig(f"./auswertung/Run1/mueller/calibration/EV/{numberOfSamples}_W_all.pdf")
+plt.savefig(f"./auswertung/{sessionName}/mueller/calibration/EV/{numberOfSamples}_W_all.pdf")
 plt.clf()
 
 güte[5,:] = std/np.abs(mean)
@@ -530,5 +532,5 @@ plt.title("Vergleich der Matrixinhalte A Ungerade Inhalte")
 plt.grid(axis="y", linestyle="--", alpha=0.5)
 plt.legend()
 plt.tight_layout()
-plt.savefig(f"./auswertung/Run1/mueller/calibration/EV/{numberOfSamples}_A_oddAndEven.pdf")
+plt.savefig(f"./auswertung/{sessionName}/mueller/calibration/EV/{numberOfSamples}_A_oddAndEven.pdf")
 plt.clf()
