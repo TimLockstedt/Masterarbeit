@@ -2,3 +2,4 @@ Literatur/*.pdf
 .venv/
 *.tiff
 *.txt
+*.npy

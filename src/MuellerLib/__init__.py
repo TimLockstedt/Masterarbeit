@@ -7,7 +7,10 @@ import os
 from lmfit.models import Model
 from lmfit.model import save_modelresult, load_modelresult
 from tifffile import imwrite, imread, TiffFile
- 
+import re
+from scipy.ndimage import convolve
+
+
 def MuellerRetarder(delta, theta):
     """
     Returns the Mueller matrix of a retarder with delta as the phase difference and theta as the orientation angle.
@@ -631,6 +634,28 @@ def differentialDecompositionFull(M: np.ndarray, m00_min: float = 1e-12):
     return (np.hypot(LB, LBp), 0.5 * np.arctan2(LBp, LB),
             np.hypot(LD, LDp), 0.5 * np.arctan2(LDp, LD))
 
+
+def green_channel(raw, pattern="RGGB"):
+    raw = raw.astype(np.float32)
+    h, w = raw.shape
+
+    # Grün-Maske je nach Muster
+    mask = np.zeros((h, w), dtype=bool)
+    if pattern in ("RGGB", "BGGR"):      # Grün bei (0,1) und (1,0)
+        mask[0::2, 1::2] = True
+        mask[1::2, 0::2] = True
+    else:                                # GRBG, GBRG: Grün bei (0,0) und (1,1)
+        mask[0::2, 0::2] = True
+        mask[1::2, 1::2] = True
+
+    kernel = np.array([[0, 1, 0],
+                       [1, 0, 1],
+                       [0, 1, 0]], dtype=np.float32) / 4.0
+
+    interp = convolve(raw * mask, kernel, mode="mirror")
+    return np.where(mask, raw, interp)   # echte Grünwerte bleiben unverändert
+
+
 def getFilesOfType(pathStr:str, Type:str=".csv"):
     DateienOfType = [
         datei for datei in os.listdir(pathStr)
@@ -638,13 +663,63 @@ def getFilesOfType(pathStr:str, Type:str=".csv"):
     ]
     return DateienOfType
 
+
+def sortedTiffs(tile_path):
+    """Return the .tiff filenames of a folder in a deterministic, natural order (2.tiff before 10.tiff)."""
+    files = getFilesOfType(f"{tile_path}", ".tiff")
+    return sorted(files, key=lambda f: [int(t) if t.isdigit() else t.lower()
+                                        for t in re.split(r"(\d+)", f)])
+
+def load_tileMask(tile_path):
+    files = sortedTiffs(tile_path)
+    with TiffFile(f"{tile_path}/{files[0]}") as tif:
+        m, n = tif.pages[0].asarray().shape
+    tileArray = np.zeros((m, n, len(files)))
+    for i, file in enumerate(files):
+        with TiffFile(f"{tile_path}/{file}") as tif:
+            tileArray[:, :, i] = tif.pages[0].asarray()
+    return tileArray
+
+
 def load_tile(tile_path):
-	tiffExample = getFilesOfType(f"{tile_path}", ".tiff")
-	tiffExample = sorted(tiffExample, key=lambda x: int(x.split(".")[0]))
-	with TiffFile(f"{tile_path}/{tiffExample[0]}") as tif:
-		m, n = np.array(tif.pages[0].asarray()).shape
-	tileArray = np.zeros((m, n, len(tiffExample)))
-	for i, file in enumerate(getFilesOfType(f"{tile_path}", ".tiff")):
-		with TiffFile(f"{tile_path}/{file}") as tif:
-			tileArray[:,:,i] = np.array(tif.pages[0].asarray())
-	return tileArray
+    files = sortedTiffs(tile_path)
+    with TiffFile(f"{tile_path}/{files[0]}") as tif:
+        m, n = tif.pages[0].asarray().shape
+    tileArray = np.zeros((m, n, len(files)))
+    for i, file in enumerate(files):
+        with TiffFile(f"{tile_path}/{file}") as tif:
+            tileArray[:, :, i] = green_channel(tif.pages[0].asarray())
+    return tileArray
+
+
+def getMask(path):
+    temp = load_tileMask(f"{path}")
+    temp = np.array(temp, dtype=np.float32)
+    m, n, o = temp.shape # l,m,n,o = temp.shape
+    # evens = np.empty((m, int(n/2), o), dtype=temp.dtype)
+    # evens[0::2,:] = temp[0::2, 0::2,:]   # gerade Zeilen: Spalten 0, 2, 4, ...
+    # evens[1::2,:] = temp[1::2, 1::2,:]   # ungerade Zeilen: Spalten 1, 3, 5, ...
+    odds = np.empty((m, int(n/2), o), dtype=temp.dtype)
+    odds[0::2,:] = temp[0::2, 1::2,:]  # 01 03 05 ...
+    odds[1::2,:] = temp[1::2, 0::2,:]  # 10 12 14 ...
+    mask_ = np.zeros_like(odds, dtype=bool)
+    for i in range(o):
+        sorted_arr = np.sort(odds[:,:,i].ravel())
+        threshold_index = int((sorted_arr.shape[0]*0.6))
+        mask_[:,:,i] = odds[:,:,i] >= sorted_arr[threshold_index]*1.2
+    # Wenn 50% der Masken den Pixel maskiert haben, wird er akzeptiert
+    mask_ = np.array(np.sum(mask_, axis=2) > mask_.shape[-1]/2, dtype=np.bool)
+    return mask_
+
+
+def green_to_full(odds, fill_value=0):
+    """
+    odds: (m, n/2, o) -> full: (m, n, o)
+    Grüne Pixel (Muster: gerade Zeilen -> ungerade Spalten,
+                 ungerade Zeilen -> gerade Spalten), Rest = fill_value.
+    """
+    m, n_half, o = odds.shape
+    full = np.full((m, 2 * n_half, o), fill_value, dtype=odds.dtype)
+    full[0::2, 1::2, :] = odds[0::2, :, :]   # 01 03 05 ...
+    full[1::2, 0::2, :] = odds[1::2, :, :]   # 10 12 14 ...
+    return full
